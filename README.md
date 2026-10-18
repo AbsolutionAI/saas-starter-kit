@@ -24,6 +24,15 @@ npm run dev:web   # terminal 2 — http://localhost:5173
 
 Demo login after seed: `admin@example.com` / `password123`
 
+`.env` (repo root, or `apps/api/.env`) is loaded automatically by the API and the
+`db:*` scripts (Node 20.12+); real environment variables take precedence. Set
+`JWT_SECRET` to 32+ random characters before deploying. With `NODE_ENV=production`
+the API refuses to start on a missing or placeholder secret:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
+
 ## Stripe setup
 1. Create products/prices in Stripe test mode
 2. Put price IDs in `.env` (`STRIPE_PRICE_PRO`, `STRIPE_PRICE_ENTERPRISE`)
