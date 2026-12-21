@@ -1,11 +1,19 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
+permissions:
+  contents: read
 jobs:
   smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: make smoke
+      - name: No duplicate legacy trees
+        run: test ! -e backend && test ! -e frontend
+
   api-test:
     runs-on: ubuntu-latest
     steps:
@@ -15,6 +23,98 @@ jobs:
           node-version: '20'
           cache: npm
       - run: npm ci
+      - run: npx prisma validate
+        working-directory: apps/api
+        env:
+          DATABASE_URL: file:./dev.db
       - run: npx prisma generate
         working-directory: apps/api
       - run: npm test
+      - name: Documented quick start (root .env loaded by db:push + seed)
+        run: |
+          cp .env.example .env
+          npm run db:push
+          npm run db:seed
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm exec -w apps/web -- tsc -b
+      - name: Build
+        run: npm run build -w apps/web
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose config requires JWT_SECRET
+        run: |
+          if docker compose config >/dev/null 2>&1; then
+            echo "compose accepted a missing JWT_SECRET"; exit 1
+          fi
+          cp .env.example .env
+          echo "JWT_SECRET=$(openssl rand -hex 48)" >> .env
+          docker compose config >/dev/null
+      - name: No hardcoded secret in compose
+        run: '! grep -q docker-dev-secret docker-compose.yml'
+      - run: docker compose build
+      - run: docker compose up -d --wait
+      - name: API health, seed, login (SQLite via Prisma)
+        run: |
+          for i in $(seq 1 30); do curl -fsS http://localhost:4000/api/health && break; sleep 2; done
+          curl -fsS http://localhost:4000/api/health; echo
+          docker compose exec -T api node prisma/seed.js
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+            -d '{"email":"admin@example.com","password":"password123"}' http://localhost:4000/api/auth/login)
+          echo "login -> $code"; test "$code" = "200"
+          docker compose exec -T api sh -c 'test -f /data/saas.db'
+          token=$(curl -s -H 'content-type: application/json' \
+            -d '{"email":"admin@example.com","password":"password123"}' http://localhost:4000/api/auth/login \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).token||""))')
+          test -n "$token"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" http://localhost:4000/api/dashboard/stats)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" -H 'content-type: application/json' -d '{"name":"ci"}' http://localhost:4000/api/keys)" = "201"
+      - name: Billing with .env.example placeholder Stripe key returns 503 (API stays up)
+        run: |
+          token=$(curl -s -H 'content-type: application/json' \
+            -d '{"email":"admin@example.com","password":"password123"}' http://localhost:4000/api/auth/login \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).token||""))')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" -H 'content-type: application/json' \
+            -d '{"plan":"pro"}' http://localhost:4000/api/billing/checkout)
+          echo "checkout -> $code"; test "$code" = "503"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:4000/api/health)" = "200"
+      - name: SQLite data survives an API restart (named volume)
+        run: |
+          docker compose restart api
+          for i in $(seq 1 30); do curl -fsS http://localhost:4000/api/health >/dev/null 2>&1 && break; sleep 2; done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+            -d '{"email":"admin@example.com","password":"password123"}' http://localhost:4000/api/auth/login)
+          echo "login after restart -> $code"; test "$code" = "200"
+      - name: Web serves the SPA (including client routes)
+        run: |
+          curl -fsS http://localhost:5173/ | grep -q '<div id="root">'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5173/billing)" = "200"
+      - name: Weak JWT_SECRET is refused in production mode
+        run: |
+          if docker compose run --rm --no-deps -e JWT_SECRET=change-me-in-production api node -e "import('./src/config.js')" 2>&1 | tee /tmp/weak.log; then
+            echo "API started with a placeholder JWT_SECRET"; exit 1
+          fi
+          grep -q JWT_SECRET /tmp/weak.log
+      - name: Live-mode Stripe key is refused
+        run: |
+          if docker compose run --rm --no-deps -e STRIPE_SECRET_KEY=sk_live_example api node -e "import('./src/config.js')" 2>&1 | tee /tmp/live.log; then
+            echo "API started with a live Stripe key"; exit 1
+          fi
+          grep -q 'test mode only' /tmp/live.log
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down -v
