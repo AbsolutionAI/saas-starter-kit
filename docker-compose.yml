@@ -1,30 +1,35 @@
+# SQLite is the Prisma provider (apps/api/prisma/schema.prisma), so the stack is
+# api + web only; the SQLite file lives on the named volume below.
+# Secrets come from the repo-root .env (cp .env.example .env); nothing is hardcoded.
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: saas
-      POSTGRES_PASSWORD: saas
-      POSTGRES_DB: saas
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
   api:
     build: ./apps/api
     ports:
       - "4000:4000"
     environment:
+      NODE_ENV: production
       PORT: 4000
-      JWT_SECRET: docker-dev-secret
-      DATABASE_URL: postgresql://saas:saas@db:5432/saas
-      CLIENT_URL: http://localhost:5173
-    depends_on:
-      - db
+      # Required. Generate one with:
+      #   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (32+ random characters) in .env}
+      # Prisma SQLite paths are relative to apps/api/prisma/.
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-file:/data/saas.db}
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:5173}
+      # Stripe: test-mode keys only (sk_test_...). Live keys are refused at startup.
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
+      STRIPE_PRICE_ENTERPRISE: ${STRIPE_PRICE_ENTERPRISE:-}
+    volumes:
+      - sqlite_data:/data
   web:
-    build: ./apps/web
+    build:
+      context: ./apps/web
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
     ports:
       - "5173:80"
     depends_on:
       - api
 volumes:
-  pgdata:
+  sqlite_data:
