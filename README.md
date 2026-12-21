@@ -61,6 +61,6 @@ apps/web   — React admin dashboard
 ## License
 MIT — see LICENSE
 
-## Aspen Grove
+## Package
 Standalone product package (**MIT**).  
 Third-party: `THIRD_PARTY.md`. Run `make smoke`.
