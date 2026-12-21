@@ -8,7 +8,12 @@ import { requireAuth } from '../middleware/auth.js';
 export const billingRouter = Router();
 const stripe = config.stripeSecret ? new Stripe(config.stripeSecret) : null;
 
-billingRouter.post('/checkout', requireAuth, async (req, res) => {
+// Express 4 does not catch rejected promises from async handlers; forward them to
+// the error middleware so a Stripe/DB failure returns 500 instead of hanging or
+// crashing the process.
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+billingRouter.post('/checkout', requireAuth, wrap(async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Stripe not configured. Set STRIPE_SECRET_KEY.' });
   const plan = req.body?.plan === 'enterprise' ? 'enterprise' : 'pro';
   const priceId = config.prices[plan];
@@ -31,9 +36,9 @@ billingRouter.post('/checkout', requireAuth, async (req, res) => {
     metadata: { userId: user.id, plan },
   });
   res.json({ url: session.url });
-});
+}));
 
-billingRouter.post('/portal', requireAuth, async (req, res) => {
+billingRouter.post('/portal', requireAuth, wrap(async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Stripe not configured' });
   const user = await prisma.user.findUnique({ where: { id: req.user.id } });
   if (!user.stripeCustomerId) return res.status(400).json({ error: 'No Stripe customer' });
@@ -42,10 +47,10 @@ billingRouter.post('/portal', requireAuth, async (req, res) => {
     return_url: `${config.clientUrl}/billing`,
   });
   res.json({ url: session.url });
-});
+}));
 
 // raw body webhook mounted separately in index
-export async function stripeWebhook(req, res) {
+export const stripeWebhook = wrap(async (req, res) => {
   if (!stripe) return res.status(503).end();
   const sig = req.headers['stripe-signature'];
   let event;
@@ -84,4 +89,4 @@ export async function stripeWebhook(req, res) {
     }
   }
   res.json({ received: true });
-}
+});
