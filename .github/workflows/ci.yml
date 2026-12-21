@@ -103,13 +103,13 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5173/billing)" = "200"
       - name: Weak JWT_SECRET is refused in production mode
         run: |
-          if docker compose run --rm --no-deps -e JWT_SECRET=change-me-in-production api node -e "import('./src/config.js')" 2>&1 | tee /tmp/weak.log; then
+          if docker compose run --rm --no-deps -e JWT_SECRET=change-me-in-production api node -e "import('./src/config.js')" >/tmp/weak.log 2>&1; then
             echo "API started with a placeholder JWT_SECRET"; exit 1
           fi
           grep -q JWT_SECRET /tmp/weak.log
       - name: Live-mode Stripe key is refused
         run: |
-          if docker compose run --rm --no-deps -e STRIPE_SECRET_KEY=sk_live_example api node -e "import('./src/config.js')" 2>&1 | tee /tmp/live.log; then
+          if docker compose run --rm --no-deps -e STRIPE_SECRET_KEY=sk_live_example api node -e "import('./src/config.js')" >/tmp/live.log 2>&1; then
             echo "API started with a live Stripe key"; exit 1
           fi
           grep -q 'test mode only' /tmp/live.log
